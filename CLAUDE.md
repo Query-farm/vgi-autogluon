@@ -14,13 +14,14 @@ worker.
 
 The `.venv` is created with `uv`. **AutoGluon is multi-GB and is NOT required to
 develop or test the worker** — the test suite mocks the ML boundary. To set up a
-dev/test venv without AutoGluon (the framework pins `vgi-rpc` to a version the
-local checkout may not match, so install `--no-deps` like the Dockerfile):
+dev/test venv without AutoGluon (the worker speaks VGI protocol 3.2, i.e.
+`vgi-python>=0.50.0` from PyPI; install the package itself `--no-deps` to skip
+AutoGluon):
 
 ```bash
 uv venv --python 3.14 .venv
-uv pip install --python .venv/bin/python --no-deps -e ../vgi-rpc -e ../vgi-python -e .
-uv pip install --python .venv/bin/python pyarrow pandas pytest ruff typer msgspec httpx docstring_parser platformdirs
+uv pip install --python .venv/bin/python "vgi-python[http,oauth]>=0.50.0" "vgi-rpc[sentry]>=0.53.1" pyarrow pandas pytest ruff
+uv pip install --python .venv/bin/python --no-deps -e .
 ```
 
 Commands:

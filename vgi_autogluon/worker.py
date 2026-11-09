@@ -815,7 +815,7 @@ _AG_CATALOG = Catalog(
     default_schema="main",
     schemas=[
         Schema(
-            name="main",
+            path=["main"],
             comment="AutoGluon AutoML over SQL: train, predict, forecast, and introspect models",
             functions=[
                 AgTrain,

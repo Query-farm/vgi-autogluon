@@ -9,8 +9,8 @@ readme = "README.md"
 # AG_TRAIN_PYTHON in CLAUDE.md. This pin is for the worker environment.
 requires-python = ">=3.13"
 dependencies = [
-    "vgi[http,oauth]",
-    "vgi-rpc[sentry]",
+    "vgi-python[http,oauth]>=0.50.0",  # VGI protocol 3.2
+    "vgi-rpc[sentry]>=0.53.1",
     "pyarrow>=18.0.0",
     "pandas>=2.0",
     # Base install is tabular-only (CPU, lighter). TimeSeries / MultiModal are
@@ -32,12 +32,6 @@ dev = [
 [project.scripts]
 # The detached training runner, invoked by the worker as a subprocess per job.
 vgi-autogluon-train-job = "vgi_autogluon.train_job:main"
-
-# Local checkout of the framework. On a fresh clone / Docker build these are
-# vendored (see Makefile `vendor-sync`); the Dockerfile builds them as wheels.
-[tool.uv.sources]
-vgi = { path = "../vgi-python", editable = true }
-vgi-rpc = { path = "../vgi-rpc", editable = true }
 
 [build-system]
 requires = ["hatchling"]
