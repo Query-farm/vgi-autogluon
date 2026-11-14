@@ -92,3 +92,7 @@ Full Tabular lifecycle + introspection + management is implemented and tested
 wired through the same dispatch but **not yet validated against a real AutoGluon
 install** — the first real run is install an extra, train a small model, and
 confirm predictions.
+
+## Executed notebook
+
+[Train, score and compare review thresholds with SQL](notebooks/README.md) using a portable worker and a disposable synthetic fixture.
