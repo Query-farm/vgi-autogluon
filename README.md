@@ -49,7 +49,7 @@ LOAD vgi FROM query_farm;
 
 ATTACH 'autogluon' AS autogluon (
   TYPE vgi,
-  LOCATION 'uvx --python 3.13 --from git+https://github.com/Query-farm/vgi-autogluon@v0.1.0 vgi-autogluon-worker'
+  LOCATION 'uvx --from git+https://github.com/Query-farm/vgi-autogluon@v0.1.0 vgi-autogluon-worker'
 );
 
 -- Confusion counts of the iris demo model (it trains itself on first use)
