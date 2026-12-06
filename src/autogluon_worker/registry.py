@@ -4,7 +4,8 @@ This module deliberately imports **no** AutoGluon (or pandas) so the serving
 worker can ``import`` it cheaply; the heavy ML deps are only pulled into the
 detached training subprocess (``train_job.py``) and the predict path.
 
-Layout under ``AG_MODEL_BASE`` (env, default ``./ag_models``):
+Layout under ``AG_MODEL_BASE`` (env; default: a per-user data directory, see
+:func:`model_base`):
 
     <base>/<name>/<version>/
         predictor/              # the AutoGluon predictor directory
@@ -26,10 +27,13 @@ filesystem (``status.json``) is the entire IPC channel between them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,15 +64,31 @@ LEADERBOARD_PARQUET = "leaderboard.parquet"
 FEATURE_IMPORTANCE_PARQUET = "feature_importance.parquet"
 
 
+def default_model_base() -> Path:
+    """Per-user default registry root, used when ``AG_MODEL_BASE`` is unset.
+
+    ``vgi-autogluon/models`` under ``%LOCALAPPDATA%`` on Windows, otherwise
+    ``$XDG_DATA_HOME/vgi-autogluon/models`` (``~/.local/share/...`` by default).
+    A fixed per-user location means models survive restarts and are shared by
+    every worker process (stdio, launch and HTTP) on the machine.
+    """
+    if os.name == "nt":
+        root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        root = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(root) / "vgi-autogluon" / "models"
+
+
 def model_base() -> Path:
     """Return the configured registry root, creating it if needed."""
-    base = Path(os.environ.get("AG_MODEL_BASE", "./ag_models")).expanduser().resolve()
+    configured = os.environ.get("AG_MODEL_BASE")
+    base = (Path(configured) if configured else default_model_base()).expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
     return base
 
 
 def utcnow_iso() -> str:
-    """Current UTC time as an ISO-8601 string (the registry's timestamp format)."""
+    """Return the current UTC time as an ISO-8601 string (the registry's timestamp format)."""
     return datetime.now(UTC).isoformat()
 
 
@@ -174,8 +194,10 @@ def resolve_version(name: str, version: int | None = None) -> int:
 
 
 def _read_json(path: Path) -> dict[str, Any]:
+    """Read a JSON object from ``path`` (``{}`` when missing or unreadable)."""
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
 
@@ -241,6 +263,7 @@ class JobRecord:
 
 
 def _job_from_status(name: str, version: int, status: dict[str, Any]) -> JobRecord:
+    """Build a :class:`JobRecord` from a version's ``status.json`` payload."""
     return JobRecord(
         job_id=status.get("job_id", f"{name}/{format_version(version)}"),
         model_name=name,
@@ -328,3 +351,45 @@ def delete_model(name: str, version: int | None = None) -> int:
     removed = len(list_versions(name))
     shutil.rmtree(d)
     return removed
+
+
+# ---------------------------------------------------------------------------
+# Cross-process lock (demo-model provisioning)
+# ---------------------------------------------------------------------------
+
+_LOCK_STALE_SECONDS = 900.0
+_LOCK_POLL_SECONDS = 0.25
+
+
+@contextlib.contextmanager
+def name_lock(name: str, *, timeout: float = 600.0) -> Iterator[None]:
+    """Hold an exclusive, cross-process lock on ``name`` for the ``with`` body.
+
+    Implemented with ``os.mkdir`` (atomic on every platform, no extra
+    dependency). A lock older than 15 minutes is treated as abandoned by a
+    crashed process and broken. Raises ``TimeoutError`` after ``timeout``
+    seconds of waiting.
+    """
+    lock_root = model_base() / ".locks"
+    lock_root.mkdir(parents=True, exist_ok=True)
+    lock = lock_root / f"{validate_name(name)}.lock"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > _LOCK_STALE_SECONDS:
+                    lock.rmdir()
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"timed out waiting for the lock on {name!r}") from None
+            time.sleep(_LOCK_POLL_SECONDS)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            lock.rmdir()

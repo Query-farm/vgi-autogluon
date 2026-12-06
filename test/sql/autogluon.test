@@ -1,0 +1,172 @@
+# name: test/sql/autogluon.test
+# description: SQL-level tests for the autogluon worker, run through DuckDB by ci/run-integration.sh
+# group: [autogluon]
+#
+# These train real (tiny, time-limited) AutoGluon models. ci/run-integration.sh
+# points AG_MODEL_BASE at a throwaway directory, so every run starts empty.
+
+require vgi
+
+require-env AUTOGLUON_WORKER
+
+statement ok
+ATTACH 'autogluon' (TYPE vgi, LOCATION '{AUTOGLUON_WORKER}');
+
+# ---------------------------------------------------------------- sample data
+
+query TI
+SELECT species, count(*) FROM autogluon.main.ag_sample_data('iris') GROUP BY species ORDER BY species;
+----
+setosa	50
+versicolor	50
+virginica	50
+
+query II
+SELECT count(*), count(DISTINCT item_id) FROM autogluon.main.ag_sample_data('demand');
+----
+270	3
+
+query I
+SELECT count(*) FROM autogluon.main.ag_sample_data('diabetes');
+----
+442
+
+statement error
+SELECT * FROM autogluon.main.ag_sample_data('titanic');
+----
+<REGEX>:.*
+
+# ---------------------------------------------------------------- ag_train (synchronous)
+
+query TIT
+SELECT model_name, version, status
+FROM autogluon.main.ag_train('iris_sql', 'species', (SELECT * FROM autogluon.main.ag_sample_data('iris')),
+                             included_models := 'RF,XT', time_limit := 30, wait := true);
+----
+iris_sql	1	succeeded
+
+# A second call never overwrites: it creates version 2.
+query IT
+SELECT version, status
+FROM autogluon.main.ag_train('iris_sql', 'species', (SELECT * FROM autogluon.main.ag_sample_data('iris')),
+                             included_models := 'RF,XT', time_limit := 30, wait := true);
+----
+2	succeeded
+
+query TIT
+SELECT model_name, version, problem_type FROM autogluon.main.ag_models WHERE model_name = 'iris_sql';
+----
+iris_sql	2	multiclass
+
+query IT
+SELECT version, status FROM autogluon.main.ag_jobs WHERE model_name = 'iris_sql' ORDER BY version;
+----
+1	succeeded
+2	succeeded
+
+# ---------------------------------------------------------------- ag_predict
+
+query T
+SELECT avg(CASE WHEN prediction = species THEN 1 ELSE 0 END) >= 0.9
+FROM autogluon.main.ag_predict('iris_sql', (SELECT * FROM autogluon.main.ag_sample_data('iris')));
+----
+true
+
+# Input columns pass through; one proba_<class> column per class, summing to 1.
+query T
+SELECT bool_and(abs(proba_setosa + proba_versicolor + proba_virginica - 1) < 1e-6)
+FROM autogluon.main.ag_predict('iris_sql', (SELECT * FROM autogluon.main.ag_sample_data('iris')),
+                               include_proba := true, version := 1);
+----
+true
+
+query I
+SELECT count(*)
+FROM autogluon.main.ag_predict('iris_sql',
+     (SELECT * EXCLUDE (species) FROM autogluon.main.ag_sample_data('iris') WHERE species = 'setosa'))
+WHERE prediction = 'setosa';
+----
+50
+
+statement error
+SELECT * FROM autogluon.main.ag_predict('no_such_model', (SELECT 1 AS x));
+----
+<REGEX>:.*no succeeded version.*
+
+statement error
+SELECT * FROM autogluon.main.ag_predict('iris_sql', (SELECT 1 AS prediction));
+----
+<REGEX>:.*reserved.*
+
+# ---------------------------------------------------------------- introspection
+
+query T
+SELECT count(*) >= 1 FROM autogluon.main.ag_leaderboard('iris_sql') WHERE score_val IS NOT NULL;
+----
+true
+
+query I
+SELECT count(*) FROM autogluon.main.ag_feature_importance('iris_sql');
+----
+4
+
+# ---------------------------------------------------------------- demo models (train on first use)
+
+query T
+SELECT typeof(prediction)
+FROM autogluon.main.ag_predict('diabetes_demo', (SELECT * FROM autogluon.main.ag_sample_data('diabetes')))
+LIMIT 1;
+----
+DOUBLE
+
+query TII
+SELECT item_id, count(*), count(*) FILTER (WHERE q10 <= mean AND mean <= q90)
+FROM autogluon.main.ag_forecast('demand_demo', (SELECT * FROM autogluon.main.ag_sample_data('demand')))
+GROUP BY item_id ORDER BY item_id;
+----
+store_a	7	7
+store_b	7	7
+store_c	7	7
+
+statement error
+SELECT * FROM autogluon.main.ag_predict('demand_demo', (SELECT * FROM autogluon.main.ag_sample_data('demand')));
+----
+<REGEX>:.*ag_forecast.*
+
+# ---------------------------------------------------------------- argument validation
+
+statement error
+SELECT * FROM autogluon.main.ag_train('../escape', 'species', (SELECT * FROM autogluon.main.ag_sample_data('iris')));
+----
+<REGEX>:.*
+
+statement error
+SELECT * FROM autogluon.main.ag_train('m', 'no_such_column', (SELECT * FROM autogluon.main.ag_sample_data('iris')));
+----
+<REGEX>:.*label column.*
+
+# ---------------------------------------------------------------- ag_train (background)
+
+query TT
+SELECT model_name, status
+FROM autogluon.main.ag_train('iris_bg', 'species', (SELECT * FROM autogluon.main.ag_sample_data('iris')),
+                             included_models := 'RF,XT', time_limit := 10);
+----
+iris_bg	running
+
+# ---------------------------------------------------------------- ag_delete_model
+
+query TII
+SELECT model_name, version, versions_removed FROM autogluon.main.ag_delete_model('iris_sql', version := 1);
+----
+iris_sql	1	1
+
+query TII
+SELECT model_name, version, versions_removed FROM autogluon.main.ag_delete_model('iris_sql');
+----
+iris_sql	-1	1
+
+query I
+SELECT count(*) FROM autogluon.main.ag_models WHERE model_name = 'iris_sql';
+----
+0

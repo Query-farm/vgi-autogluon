@@ -1,60 +1,97 @@
 [project]
-name = "vgi-autogluon"
+name = "vgi-autogluon-worker"
 version = "0.1.0"
-description = "VGI worker exposing AutoGluon AutoML (train, predict, forecast, introspect) as DuckDB SQL table functions"
-authors = [{ name = "Rusty Conover", email = "rusty@luckydinosaur.com" }]
+description = "Train, score and forecast with AutoGluon AutoML from DuckDB SQL: a VGI worker by Query.Farm."
 readme = "README.md"
-# vgi requires >=3.13. AutoGluon currently targets 3.9–3.12, so the training
-# subprocess may need a *different* interpreter than the serving worker — see
-# AG_TRAIN_PYTHON in CLAUDE.md. This pin is for the worker environment.
-requires-python = ">=3.13"
+license = "0BSD"
+license-files = ["LICENSE"]
+# AutoGluon 1.6 supports Python 3.10-3.13 (not 3.14 yet), and the worker imports it
+# in-process for inference, so the worker runs on 3.13.
+requires-python = ">=3.13,<3.14"
 dependencies = [
-    "vgi-python[http,oauth]>=0.52.0",  # VGI protocol 3.2
-    "vgi-rpc[sentry]>=0.53.1",
+    # [http] adds the HTTP transport (`--http`) used by Docker deploys; [oauth] adds the
+    # JWT verification that Orchard hosted mode (VGI_ORCHARD_HOSTED=1) needs.
+    # SDK bumps go through the template (minor bumps can raise the protocol).
+    # 0.55.3 fixes binds on Python 3.13 (slots/super).
+    "vgi-python[http,oauth]>=0.55.3,<0.56",
     "pyarrow>=18.0.0",
     "pandas>=2.0",
-    # Base install is tabular-only (CPU, lighter). TimeSeries / MultiModal are
-    # opt-in extras below so the default image stays small and fast to cold-start.
-    "autogluon.tabular[all]>=1.2",
+    # Tabular with the gradient-boosted tree families only: no torch, so the default
+    # install and image stay small. TimeSeries / MultiModal are opt-in extras.
+    "autogluon.tabular[lightgbm,catboost,xgboost]>=1.6,<1.7",
 ]
 
 [project.optional-dependencies]
-timeseries = ["autogluon.timeseries>=1.2"]
-multimodal = ["autogluon.multimodal>=1.2"]
-all = ["autogluon.timeseries>=1.2", "autogluon.multimodal>=1.2"]
-dev = [
-    "pytest>=8.3",
-    "pytest-cov>=5.0",
-    "ruff>=0.6",
-    "mypy>=1.10",
-]
+# Forecasting (ag_forecast) and text/image models need torch. Listing torch directly
+# lets [tool.uv.sources] below take the CPU-only wheels on Linux (the default PyPI
+# wheels pull in several GB of CUDA libraries). statsforecast>=2.0.3 is the first release
+# with Python 3.13 wheels (older ones need a C++ compiler).
+timeseries = ["autogluon.timeseries>=1.6,<1.7", "torch>=2.10", "statsforecast>=2.0.3"]
+multimodal = ["autogluon.multimodal>=1.6,<1.7", "torch>=2.10"]
 
 [project.scripts]
-# The detached training runner, invoked by the worker as a subprocess per job.
-vgi-autogluon-train-job = "vgi_autogluon.train_job:main"
+vgi-autogluon-worker = "autogluon_worker.worker:main"
+# The detached training runner, spawned by the worker once per ag_train call.
+vgi-autogluon-train-job = "autogluon_worker.train_job:main"
+
+[dependency-groups]
+dev = [
+    "vgi-python[haybarn]>=0.55.3,<0.56",
+    "pytest>=8.4",
+    "mypy>=1.18",
+    "ruff>=0.14",
+    "pyarrow-stubs>=20.0",
+    "pandas-stubs>=2.2",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
-[tool.hatch.metadata]
-allow-direct-references = true
-
 [tool.hatch.build.targets.wheel]
-packages = ["vgi_autogluon"]
+packages = ["src/autogluon_worker"]
 
 [tool.ruff]
 line-length = 120
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["E", "F", "UP", "B", "SIM", "I"]
-ignore = ["E501"]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "RUF", "D"]
+# RUF012: the SDK declares metadata as plain class attributes on `class Meta`.
+ignore = ["D203", "D213", "RUF012"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"test/*" = ["D"]
 
 [tool.mypy]
+strict = true
+python_version = "3.13"
+files = ["src", "tests", "examples"]
+
+[[tool.mypy.overrides]]
+module = ["vgi.*", "vgi_rpc.*"]
+follow_untyped_imports = true
+
+[[tool.mypy.overrides]]
+module = ["autogluon.*", "sklearn.*"]
 ignore_missing_imports = true
-check_untyped_defs = true
+
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false
+check-return-types = false
+check-yield-types = false
+allow-init-docstring = true
+skip-checking-short-docstrings = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"

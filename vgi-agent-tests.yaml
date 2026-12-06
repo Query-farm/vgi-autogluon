@@ -1,0 +1,44 @@
+# Private graders for the public vgi.agent_test_tasks in the worker's catalog metadata.
+# `vgi-lint lint --ai` runs an agent on each prompt and grades it with check_sql.
+# See https://github.com/Query-farm/vgi-lint-check (VGI920).
+# Model outputs vary slightly between AutoGluon versions and platforms, so tasks that
+# score a model assert a robust property with check_sql rather than an exact result.
+tasks:
+  - name: iris_species_counts
+    reference_sql: >-
+      SELECT species, count(*) AS n FROM autogluon.main.ag_sample_data('iris') GROUP BY species ORDER BY species
+  - name: demand_store_days
+    reference_sql: >-
+      SELECT item_id, count(*) AS days FROM autogluon.main.ag_sample_data('demand') GROUP BY item_id ORDER BY item_id
+  - name: iris_demo_accuracy
+    check_sql: >-
+      SELECT avg(CASE WHEN prediction = species THEN 1 ELSE 0 END) >= 0.9
+      FROM autogluon.main.ag_predict('iris_demo', (SELECT * FROM autogluon.main.ag_sample_data('iris')))
+  - name: iris_top_feature
+    check_sql: >-
+      SELECT (SELECT feature FROM autogluon.main.ag_feature_importance('iris_demo')
+              ORDER BY importance DESC LIMIT 1) IN ('petal_length', 'petal_width')
+  - name: demand_forecast_horizon
+    check_sql: >-
+      SELECT count(*) = 7 AND bool_and(mean > 0)
+      FROM autogluon.main.ag_forecast('demand_demo', (SELECT * FROM autogluon.main.ag_sample_data('demand')))
+      WHERE item_id = 'store_a'
+  - name: best_diabetes_model
+    check_sql: >-
+      SELECT count(*) > 0 FROM autogluon.main.ag_leaderboard('diabetes_demo') WHERE score_val IS NOT NULL
+  - name: registered_models
+    check_sql: >-
+      SELECT (SELECT count(*) FROM autogluon.main.ag_predict('iris_demo',
+                (SELECT * FROM autogluon.main.ag_sample_data('iris')))) = 150
+         AND (SELECT count(*) FROM autogluon.main.ag_models WHERE model_name = 'iris_demo') = 1
+  - name: train_quick_classifier
+    check_sql: >-
+      SELECT status = 'succeeded'
+      FROM autogluon.main.ag_train('iris_quick', 'species', (SELECT * FROM autogluon.main.ag_sample_data('iris')),
+                                   included_models := 'RF,XT', time_limit := 30, wait := true)
+  - name: failed_jobs
+    check_sql: >-
+      SELECT count(*) FILTER (WHERE status = 'failed') = 0 FROM autogluon.main.ag_jobs WHERE model_name = 'iris_demo'
+  - name: delete_scratch
+    check_sql: >-
+      SELECT versions_removed = 0 FROM autogluon.main.ag_delete_model('scratch_model')

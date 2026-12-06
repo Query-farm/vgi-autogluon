@@ -1,42 +1,71 @@
-.PHONY: help sync test lint fmt typecheck serve vendor-sync docker
+# Common tasks. `make help` lists them. Requires uv (https://docs.astral.sh/uv/).
+# managed-by: vgi-starters (language section below is python-specific)
 
-VGI_PYTHON_SRC ?= ../vgi-python
-VGI_RPC_SRC ?= ../vgi-rpc
-PORT ?= 8000
+HAYBARN_VERSION ?= 2.0.1rc3
+# vgi-lint is deliberately not pinned: the gate tracks the current quality bar.
+VGI_LINT        := uvx --prerelease=allow --from 'vgi-lint-check>=2,<3' vgi-lint lint
+LINT_ARGS       ?=
+WORKER          := $(CURDIR)/.venv/bin/vgi-autogluon-worker
+TOOLS           := $(CURDIR)/.tools
+HAYBARN_UNITTEST := $(TOOLS)/bin/haybarn-unittest
+TRANSPORT       ?= stdio
 
-help:
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n", $$1, $$2}'
+.DEFAULT_GOAL := help
+.PHONY: help build test test-unit test-sql test-sql-all lint lint-explain lint-ai fmt check run run-http debug tools template-diff clean
 
-sync: ## Install deps (tabular base) into .venv via uv
-	uv sync --extra dev
+help: ## List the targets
+	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z_-]+:.*## /{printf "  %-14s %s\n",$$1,$$2}' $(MAKEFILE_LIST)
 
-test: ## Run the mocked pytest suite (no AutoGluon needed)
-	uv run pytest
 
-lint: ## Ruff lint
-	uv run ruff check vgi_autogluon tests
+build: ## Install the worker (with the timeseries extra) and dev tools into .venv
+	uv sync --locked --extra timeseries
 
-fmt: ## Ruff format + autofix
-	uv run ruff check --fix vgi_autogluon tests && uv run ruff format vgi_autogluon tests
+tools: ## Install the pinned SQL test runner into .tools
+	@test -x $(HAYBARN_UNITTEST) || { uv venv -q $(TOOLS) && uv pip install -q -p $(TOOLS) haybarn-unittest==$(HAYBARN_VERSION); }
 
-typecheck: ## mypy
-	uv run mypy vgi_autogluon
+fmt: ## Format the code
+	uv run ruff format src tests test examples examples
+	uv run ruff check --fix src tests test examples examples
 
-serve: ## Run the HTTP worker locally
-	VGI_SIGNING_KEY=dev AG_MODEL_BASE=./ag_models uv run python serve.py --host 0.0.0.0 --port $(PORT)
+lint: build ## Static checks: ruff, mypy, pydoclint
+	uv run ruff format --check src tests test examples examples
+	uv run ruff check src tests test examples examples
+	uv run mypy
+	uvx --python 3.14 pydoclint --config=pyproject.toml src
 
-vendor-sync: ## Copy framework sources into vendor/ for the Docker build
-	@rm -rf vendor && mkdir -p vendor
-	@for src in vgi-python vgi-rpc; do \
-		s="$$(echo $$src | sed 's/vgi-python/$(subst /,\/,$(VGI_PYTHON_SRC))/;s/vgi-rpc/$(subst /,\/,$(VGI_RPC_SRC))/')"; \
-		dst="vendor/$$src"; mkdir -p "$$dst"; \
-		pkg="$$(echo $$src | tr - _)"; \
-		cp -R "$$s/$$pkg" "$$dst/" 2>/dev/null || true; \
-		cp "$$s/pyproject.toml" "$$dst/" 2>/dev/null || true; \
-		cp "$$s/LICENSE"* "$$dst/" 2>/dev/null || true; \
-		cp "$$s/README"* "$$dst/" 2>/dev/null || true; \
-	done
-	@echo "vendored framework sources into vendor/"
+test-unit: build ## Unit tests (pytest)
+	uv run pytest -q
 
-docker: vendor-sync ## Build the Docker image
-	docker build -t vgi-autogluon .
+test-sql: build tools ## SQL tests through DuckDB: make test-sql TRANSPORT=stdio|launch|http
+	WORKER=$(WORKER) RECIPES_WORKER="$(CURDIR)/.venv/bin/python $(CURDIR)/examples/run.py" HAYBARN_UNITTEST=$(HAYBARN_UNITTEST) TRANSPORT=$(TRANSPORT) PYTHON="uv run --no-project python" ci/run-integration.sh
+
+test-sql-all: ## SQL tests over every transport
+	$(MAKE) test-sql TRANSPORT=stdio
+	$(MAKE) test-sql TRANSPORT=launch
+	$(MAKE) test-sql TRANSPORT=http
+
+test: test-unit test-sql ## Unit + SQL tests
+
+lint-explain: build ## Metadata quality report (vgi-lint, settings in vgi-lint.toml). LINT_ARGS="--format agent" for agents
+	$(VGI_LINT) "$(WORKER)" $(LINT_ARGS)
+
+lint-ai: ## Opt-in L3 check: an agent runs vgi-agent-tests.yaml and docs are reviewed (needs the claude CLI)
+	@$(MAKE) --no-print-directory lint-explain LINT_ARGS="--ai $(LINT_ARGS)"
+
+check: lint test-unit test-sql-all lint-explain ## Everything CI runs. Done = this passes.
+
+run: build ## Serve over stdio (what DuckDB launches)
+	$(WORKER)
+
+run-http: build ## Serve over HTTP on port 8000
+	$(WORKER) --http --host 127.0.0.1 --port 8000
+
+debug: build tools ## Run one query against the worker with debug logging on stderr
+	@printf "LOAD vgi;\nATTACH 'autogluon' (TYPE vgi, LOCATION '$(WORKER) --debug');\nSELECT species, count(*) FROM autogluon.main.ag_sample_data('iris') GROUP BY ALL;\n" \
+	  | uvx --from haybarn-cli==$(HAYBARN_VERSION) haybarn -no-agent
+
+template-diff: ## Show upstream template changes since this project was created
+	uv run --no-project python scripts/vgi_template.py template-diff --stat
+
+clean: ## Remove build outputs and tool caches
+	rm -rf .venv .tools dist build .mypy_cache .ruff_cache .pytest_cache
