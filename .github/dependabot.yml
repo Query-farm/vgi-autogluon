@@ -14,3 +14,7 @@ updates:
     ignore:
       - dependency-name: vgi-python
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # AutoGluon 1.6.x requires statsforecast<2.1; Dependabot can only satisfy a newer
+      # statsforecast by jumping to an AutoGluon nightly. Drop this once AutoGluon lifts the cap.
+      - dependency-name: statsforecast
+        versions: [">=2.1"]
