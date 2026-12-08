@@ -45,8 +45,18 @@ REPO="$(cd "$HERE/.." && pwd)"
 STAGE="$(mktemp -d)"
 PIDS=()
 cleanup() {
+  local rc=$?
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
-  [ "${KEEP_STAGE:-0}" = "1" ] && echo "stage kept at $STAGE" || rm -rf "$STAGE"
+  # Windows keeps a killed worker's files open for a moment (and a detached ag_train
+  # job can still be writing its train.log): wait for the workers, and never let
+  # removing the stage turn a passing run into a failure.
+  for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null || true; done
+  if [ "${KEEP_STAGE:-0}" = "1" ]; then
+    echo "stage kept at $STAGE"
+  else
+    rm -rf "$STAGE" 2>/dev/null || { sleep 2; rm -rf "$STAGE" 2>/dev/null || echo "::warning::could not remove $STAGE"; }
+  fi
+  return $rc
 }
 trap cleanup EXIT
 
