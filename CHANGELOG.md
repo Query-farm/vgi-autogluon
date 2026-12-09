@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-08)
 
 First release, rebuilt on the VGI starter template (vgi-starter-python 1.4.1).
 
