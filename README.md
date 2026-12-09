@@ -49,7 +49,7 @@ LOAD vgi FROM query_farm;
 
 ATTACH 'autogluon' AS autogluon (
   TYPE vgi,
-  LOCATION 'uvx --from git+https://github.com/Query-farm/vgi-autogluon@v0.1.0 vgi-autogluon-worker'
+  LOCATION 'uvx --python 3.13 --from git+https://github.com/Query-farm/vgi-autogluon@v0.1.0 vgi-autogluon-worker'
 );
 
 -- Confusion counts of the iris demo model (it trains itself on first use)
@@ -88,9 +88,11 @@ session installs AutoGluon and can take a minute.
   `~/.local/share/vgi-autogluon/models`, or `%LOCALAPPDATA%\vgi-autogluon\models` on
   Windows; `/data/models` in the Docker image, so mount a volume at `/data`).
 - **Forecasting** (`ag_forecast`, `demand_demo`) needs the `timeseries` extra, which adds
-  torch. The Docker image includes it; with uvx use
+  torch. The Docker image includes it; with uvx use `--python 3.13`
   `--from 'vgi-autogluon-worker[timeseries] @ git+https://github.com/Query-farm/vgi-autogluon@v0.1.0'`.
-- AutoGluon 1.6 supports Python up to 3.13, so the worker runs on Python 3.13.
+- AutoGluon 1.6 supports Python up to 3.13, so the worker runs on Python 3.13. Keep the
+  `--python 3.13`: uv does not enforce the upper Python bound and would otherwise pick a
+  newer Python, and a model can only be loaded by the Python version that trained it.
 
 | Environment variable | Purpose |
 |---|---|
